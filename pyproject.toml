@@ -7,7 +7,7 @@ name = "kanban-board"
 version = "0.1.0"
 description = "Reusable, zero-dependency git-backed Kanban roadmap & bug tracker with customizable fields/colors, GitHub avatars, and presubmit/CI hygiene checks."
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
 requires-python = ">=3.11"
 authors = [
     {name = "Minq-git"},
