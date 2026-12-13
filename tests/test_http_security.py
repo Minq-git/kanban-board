@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import http.client
 import json
+import secrets
+import socket
 import tempfile
 import threading
 import unittest
@@ -13,6 +15,8 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from kanban_board import BoardConfig, KanbanRouter, RoadmapStore, serve_board
+from kanban_board.__main__ import main as kanban_cli_main
+from kanban_board.http import DEFAULT_CSRF_HEADER, is_valid_host_header
 
 
 def _assert_security_headers(
@@ -58,12 +62,174 @@ def _post_json(
         conn.close()
 
 
+def _raw_http(
+    port: int,
+    method: str,
+    path: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+    host_override: str | None = None,
+) -> tuple[int, bytes]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2.0)
+    try:
+        req_hdrs = dict(headers or {})
+        if host_override is not None:
+            req_hdrs["Host"] = host_override
+        conn.request(method, path, body=body, headers=req_hdrs)
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
+
+
 class TestHttpSecurity(unittest.TestCase):
-    def test_non_loopback_requires_auth_token(self) -> None:
+    def test_host_header_and_non_loopback_auth_enforcement(self) -> None:
+        self.assertTrue(
+            is_valid_host_header(
+                "127.0.0.1:8787", bind_host="127.0.0.1", port=8787
+            )
+        )
+        self.assertTrue(
+            is_valid_host_header(
+                "localhost:8787", bind_host="127.0.0.1", port=8787
+            )
+        )
+        self.assertTrue(
+            is_valid_host_header("[::1]:8787", bind_host="127.0.0.1", port=8787)
+        )
+        self.assertFalse(
+            is_valid_host_header(
+                "evil.example:8787", bind_host="127.0.0.1", port=8787
+            )
+        )
+        self.assertFalse(
+            is_valid_host_header(
+                "127.0.0.1:9999", bind_host="127.0.0.1", port=8787
+            )
+        )
+        self.assertFalse(
+            is_valid_host_header("127.0.0.1", bind_host="127.0.0.1", port=8787)
+        )
+        self.assertFalse(
+            is_valid_host_header(None, bind_host="127.0.0.1", port=8787)
+        )
+
         with tempfile.TemporaryDirectory() as tmp:
             store = RoadmapStore(Path(tmp) / "roadmap.json", Path(tmp))
             with self.assertRaises(ValueError):
                 serve_board(store, host="0.0.0.0", port=0)  # noqa: S104
+            self.assertEqual(
+                kanban_cli_main(
+                    [
+                        "--file",
+                        str(Path(tmp) / "roadmap.json"),
+                        "--host",
+                        "0.0.0.0",  # noqa: S104
+                    ]
+                ),
+                2,
+            )
+
+    def test_lan_token_isolation_body_limits_and_dns_rebinding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = RoadmapStore(
+                Path(tmp) / "roadmap.json",
+                Path(tmp),
+                BoardConfig(project="SecLab", item_prefix="SEC"),
+            )
+            store.upsert_item({"title": "Item 1", "status": "planned"})
+
+            # Non-loopback requires auth on /api/* & hides token from HTML.
+            lan_secret = secrets.token_urlsafe(16)
+            lan_srv = serve_board(
+                store,
+                host="0.0.0.0",  # noqa: S104
+                port=0,
+                auth_token=lan_secret,
+            )
+            lan_port = lan_srv.server_port
+            lan_thread = threading.Thread(
+                target=lan_srv.serve_forever, daemon=True
+            )
+            lan_thread.start()
+            try:
+                st_html, html_bytes = _raw_http(lan_port, "GET", "/")
+                self.assertEqual(st_html, 200)
+                self.assertNotIn(lan_secret, html_bytes.decode("utf-8"))
+
+                st_unauth, _ = _raw_http(lan_port, "GET", "/api/roadmap")
+                self.assertEqual(st_unauth, 401)
+                st_av_unauth, _ = _raw_http(
+                    lan_port, "GET", "/api/roadmap/avatar/octocat"
+                )
+                self.assertEqual(st_av_unauth, 401)
+
+                st_auth, api_bytes = _raw_http(
+                    lan_port,
+                    "GET",
+                    "/api/roadmap",
+                    headers={"Authorization": f"Bearer {lan_secret}"},
+                )
+                self.assertEqual(st_auth, 200)
+                self.assertEqual(len(json.loads(api_bytes)["items"]), 1)
+            finally:
+                lan_srv.shutdown()
+                lan_srv.server_close()
+                lan_thread.join(timeout=2.0)
+
+            # Loopback enforces Host header, body bounds (413/400), & limit.
+            srv = serve_board(store, host="127.0.0.1", port=0)
+            port = srv.server_port
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+                st_rebind, _ = _raw_http(
+                    port,
+                    "GET",
+                    "/api/roadmap",
+                    host_override=f"evil.example:{port}",
+                )
+                self.assertEqual(st_rebind, 403)
+
+                st_arr, _ = _raw_http(
+                    port,
+                    "POST",
+                    "/api/roadmap/items",
+                    body=b"[]",
+                    headers={
+                        "Content-Type": "application/json",
+                        DEFAULT_CSRF_HEADER: srv.csrf_token,
+                    },
+                )
+                self.assertEqual(st_arr, 400)
+
+                raw_req = (
+                    f"POST /api/roadmap/items HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{port}\r\n"
+                    "Content-Type: application/json\r\n"
+                    f"{DEFAULT_CSRF_HEADER}: {srv.csrf_token}\r\n"
+                    "Content-Length: 5000000\r\n"
+                    "Connection: close\r\n\r\n"
+                ).encode("ascii")
+                with socket.create_connection(
+                    ("127.0.0.1", port), timeout=2.0
+                ) as sock:
+                    sock.sendall(raw_req)
+                    status_line = sock.recv(128).decode(
+                        "ascii", errors="replace"
+                    )
+                self.assertIn("413", status_line)
+
+                st_lim, lim_body = _raw_http(
+                    port, "GET", "/api/roadmap/commits?limit=999999"
+                )
+                self.assertEqual(st_lim, 200)
+                self.assertLessEqual(len(json.loads(lim_body)["commits"]), 500)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                thread.join(timeout=2.0)
 
     def test_csrf_origin_headers_and_taxonomy_post(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

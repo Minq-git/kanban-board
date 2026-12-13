@@ -15,6 +15,8 @@ repos:
       - id: check-toml
       - id: check-json
       - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=2048]
       - id: detect-private-key
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
@@ -28,7 +30,20 @@ repos:
     hooks:
       - id: basedpyright
         name: basedpyright
-        entry: basedpyright
-        language: system
+        entry: >-
+          python -c "import pathlib, shutil, subprocess, sys;
+          cands = [pathlib.Path('.venv/Scripts/basedpyright.exe'),
+          pathlib.Path('.venv/bin/basedpyright')];
+          exe = next((str(p) for p in cands if p.is_file()),
+          shutil.which('basedpyright'));
+          sys.exit(subprocess.call([exe]) if exe else
+          'basedpyright not found; run: pip install -e .[dev]')"
+        language: python
         types: [python]
+        pass_filenames: false
+
+      - id: compliance-gate
+        name: security & compliance gate
+        entry: python scripts/check_compliance.py
+        language: python
         pass_filenames: false

@@ -45,7 +45,7 @@ kanban_board = ["ui.html", "py.typed"]
 line-length = 80
 indent-width = 4
 target-version = "py311"
-src = ["src", "tests"]
+src = ["src", "scripts", "tests"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -110,7 +110,7 @@ ignore-overlong-task-comments = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
 
 [tool.coverage.run]
@@ -120,9 +120,20 @@ omit = [
     "*/__init__.py",
 ]
 
+[tool.coverage.report]
+show_missing = true
+skip_empty = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+    "pragma: no cover",
+    "@overload",
+    "raise NotImplementedError",
+]
+
 [tool.basedpyright]
 pythonVersion = "3.11"
-extraPaths = ["src"]
+extraPaths = ["src", "."]
 typeCheckingMode = "standard"
 reportMissingImports = "warning"
 reportMissingTypeStubs = "none"

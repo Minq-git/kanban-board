@@ -1,0 +1,15 @@
+# Gitleaks secret-scanning configuration for kanban-board
+title = "kanban-board Secret Scanning Config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow synthetic fixtures and regex pattern definitions in tests/compliance"
+paths = [
+  '''^tests/.*\.py$''',
+  '''^scripts/check_compliance\.py$''',
+]
+regexes = [
+  '''compliance: allow-secret''',
+]

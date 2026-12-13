@@ -73,12 +73,22 @@ kanban-board check --file docs/roadmap.json --commit-msg .git/COMMIT_EDITMSG
 kanban-board check --file docs/roadmap.json --ci-range origin/main..HEAD
 ```
 
-## Development
+## Development, Quality & Security Gates
+
+`kanban-board` follows the Google Python Style Guide (`ruff`, `basedpyright`) and enforces automated supply-chain, secret, and HTTP security checks across both `pre-commit` and GitHub Actions CI (see [SECURITY.md](SECURITY.md)):
 
 ```bash
 pip install -e ".[dev]"
+pre-commit install
 ruff check .
 ruff format --check .
 basedpyright
-pytest
+python scripts/check_compliance.py
+pytest --cov=kanban_board --cov-report=term-missing
 ```
+
+Every commit and push is checked with:
+- **Zero-dependency & zero-tracker enforcement** (`scripts/check_compliance.py`)
+- **Static & dependency vulnerability scanning:** CodeQL SAST (`python` + `javascript-typescript`), Gitleaks secret scanning, and blocking `pip-audit --strict`
+- **CycloneDX SBOM & Release Verification:** signed SHA-256 `SHA256SUMS` / CycloneDX SBOM checks (`scripts/verify_sbom.py`) and clean isolated wheel installation smoke tests
+
