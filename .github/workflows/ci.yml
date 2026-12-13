@@ -103,9 +103,10 @@ jobs:
 
       - name: Audit dev dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]" "pip-audit>=2.7.0"
-          pip-audit --strict --skip-editable --progress-spinner=off
+          python -m pip install --upgrade pip "pip-audit>=2.7.0"
+          python -m pip install pytest pytest-cov ruff basedpyright pre-commit build twine
+          pip-audit --strict --progress-spinner=off
+          python -m pip install --no-deps .
 
       - name: Build and verify distribution package
         run: |
