@@ -23,7 +23,7 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, NoReturn, Protocol
+from typing import Any, cast, NoReturn, Protocol
 from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
 from kanban_board.store import (
@@ -164,11 +164,13 @@ def is_same_origin_request(
         return False
 
     expected_netloc = host_header.strip().lower()
-    origin = (headers.get("Origin") or "").strip()
-    if origin:
-        if origin.lower() == "null":
+    for header_name in ("Origin", "Referer"):
+        value = (headers.get(header_name) or "").strip()
+        if not value:
+            continue
+        if header_name == "Origin" and value.lower() == "null":
             return False
-        parts = urlsplit(origin)
+        parts = urlsplit(value)
         if parts.scheme not in ("http", "https") or not parts.netloc:
             return False
         if parts.netloc.lower() != expected_netloc:
@@ -176,18 +178,6 @@ def is_same_origin_request(
         return is_valid_host_header(
             parts.netloc, bind_host=bind_host, port=port
         )
-
-    referer = (headers.get("Referer") or "").strip()
-    if referer:
-        parts = urlsplit(referer)
-        if parts.scheme not in ("http", "https") or not parts.netloc:
-            return False
-        if parts.netloc.lower() != expected_netloc:
-            return False
-        return is_valid_host_header(
-            parts.netloc, bind_host=bind_host, port=port
-        )
-
     return True
 
 
@@ -226,21 +216,7 @@ def render_board_html(
     csrf_token: str = "",
     csrf_header: str = DEFAULT_CSRF_HEADER,
 ) -> bytes:
-    """Render the Kanban UI template with project config and optional shell.
-
-    Args:
-        config: Project-specific :class:`BoardConfig`.
-        head_extra: Optional HTML injected into ``<head>`` (defaults to a
-            neutral Kanban SVG favicon).
-        shell_start: Optional host-app wrapper markup inserted before the
-            board container (e.g. a shared navigation sidebar).
-        shell_end: Optional closing wrapper markup inserted after the board.
-        csrf_token: Optional per-session CSRF token injected into page config.
-        csrf_header: HTTP request header name used to transmit ``csrf_token``.
-
-    Returns:
-        UTF-8 encoded HTML document bytes.
-    """
+    """Render the Kanban UI template with project config and optional shell."""
     template = _UI_TEMPLATE_PATH.read_text(encoding="utf-8")
     js_config = json.dumps(
         {
@@ -309,6 +285,17 @@ def _is_allowed_avatar_host(hostname: str | None) -> bool:
     )
 
 
+def _follow_avatar_redirect(
+    location: str, fallback_host: str
+) -> tuple[str, str] | None:
+    parsed = urlsplit(location)
+    if parsed.scheme != "https" or not _is_allowed_avatar_host(parsed.hostname):
+        return None
+    next_host = parsed.hostname or fallback_host
+    next_path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    return next_host, next_path
+
+
 def _fetch_remote_github_avatar(handle: str) -> tuple[str, bytes] | None:
     """Fetch a small contributor profile image from GitHub over TLS."""
     if not _GITHUB_HANDLE_RE.match(handle) or handle.lower().endswith("[bot]"):
@@ -332,15 +319,10 @@ def _fetch_remote_github_avatar(handle: str) -> tuple[str, bytes] | None:
             if resp.status in (301, 302, 303, 307, 308):
                 loc = (resp.getheader("Location") or "").strip()
                 resp.read()
-                parsed = urlsplit(loc)
-                if parsed.scheme != "https" or not _is_allowed_avatar_host(
-                    parsed.hostname
-                ):
+                hop = _follow_avatar_redirect(loc, host)
+                if hop is None:
                     return None
-                host = parsed.hostname or host
-                req_path = parsed.path + (
-                    f"?{parsed.query}" if parsed.query else ""
-                )
+                host, req_path = hop
                 continue
             if resp.status != HTTPStatus.OK:
                 return None
@@ -356,7 +338,8 @@ def _fetch_remote_github_avatar(handle: str) -> tuple[str, bytes] | None:
             if not data or len(data) > _MAX_AVATAR_BYTES:
                 return None
             return ctype, data
-        except (OSError, http.client.HTTPException, ssl.SSLError):
+        except (OSError, http.client.HTTPException, ssl.SSLError) as exc:
+            logger.debug("Avatar fetch failed for %s: %s", handle, exc)
             return None
         finally:
             if conn is not None:
@@ -380,22 +363,7 @@ class KanbanRouter:
         csrf_header: str = DEFAULT_CSRF_HEADER,
         fetch_remote_avatars: bool = True,
     ) -> None:
-        """Initialize the embeddable Kanban HTTP router.
-
-        Args:
-            store: Backing :class:`RoadmapStore` for this project.
-            page_paths: URL paths that serve the Kanban HTML page (defaults to
-                ``(store.config.page_path,)``).
-            head_extra: Optional ``<head>`` HTML injection for host apps.
-            shell_start: Optional opening host-app layout wrapper.
-            shell_end: Optional closing host-app layout wrapper.
-            csrf_token: Optional per-session CSRF token injected into the UI.
-            csrf_header: HTTP header name used to send ``csrf_token``.
-            fetch_remote_avatars: Whether ``GET <api>/avatar/<handle>`` may
-                fetch contributor avatars from ``avatars.githubusercontent.com``
-                over HTTPS (falls back to deterministic local SVG when False
-                or offline).
-        """
+        """Initialize the embeddable Kanban HTTP router."""
         self.store = store
         self.config = store.config
         self._lock = threading.Lock()
@@ -443,10 +411,11 @@ class KanbanRouter:
         return int(HTTPStatus.OK), mime, body
 
     def _get_html_bytes(self) -> bytes:
-        """Render and cache board HTML, refreshing if ``ui.html`` changes."""
+        """Render and cache board HTML, refreshing if template changes."""
         try:
             mtime_ns = _UI_TEMPLATE_PATH.stat().st_mtime_ns
-        except OSError:
+        except OSError as exc:
+            logger.debug("Template stat failed: %s", exc)
             mtime_ns = 0
         if not self._html_bytes or mtime_ns != self._cached_mtime_ns:
             self._html_bytes = render_board_html(
@@ -461,15 +430,7 @@ class KanbanRouter:
         return self._html_bytes
 
     def handle_get(self, raw_path: str) -> tuple[int, str, bytes] | None:
-        """Handle a GET request if it matches a board page or API endpoint.
-
-        Args:
-            raw_path: Request path including optional query string.
-
-        Returns:
-            ``(status_code, content_type, body_bytes)`` or ``None`` if the path
-            does not belong to this router.
-        """
+        """Handle a GET request if it matches a board page or API endpoint."""
         parsed = urlparse(raw_path)
         path = parsed.path
 
@@ -510,19 +471,36 @@ class KanbanRouter:
 
         return None
 
+    def _handle_taxonomy_post(
+        self, data: dict[str, Any]
+    ) -> tuple[int, str, bytes]:
+        """Handle ``POST <api>/taxonomy`` mutations."""
+        action = str(data.get("action", "upsert")).strip().lower()
+        kind = str(data.get("kind", "")).strip().lower()
+        try:
+            with self._lock:
+                if action == "delete":
+                    res = self.store.delete_taxonomy_entry(kind, data)
+                elif action == "upsert":
+                    res = self.store.save_taxonomy_entry(kind, data)
+                else:
+                    raise ValueError(f"Unsupported taxonomy action: {action!r}")
+        except ValueError as exc:
+            return (
+                int(HTTPStatus.BAD_REQUEST),
+                "application/json",
+                json.dumps({"ok": False, "error": str(exc)}).encode("utf-8"),
+            )
+        return (
+            int(HTTPStatus.OK),
+            "application/json",
+            json.dumps({"ok": True, **res}).encode("utf-8"),
+        )
+
     def handle_post(
         self, raw_path: str, data: dict[str, Any]
     ) -> tuple[int, str, bytes] | None:
-        """Handle a JSON POST request if it matches a board API endpoint.
-
-        Args:
-            raw_path: Request path including optional query string.
-            data: Decoded JSON request payload.
-
-        Returns:
-            ``(status_code, content_type, body_bytes)`` or ``None`` if the path
-            does not belong to this router.
-        """
+        """Handle a JSON POST request if it matches a board API endpoint."""
         path = urlparse(raw_path).path
 
         if path == self._api_prefix:
@@ -554,43 +532,206 @@ class KanbanRouter:
             )
 
         if path == f"{self._api_prefix}/taxonomy":
-            action = str(data.get("action", "upsert")).strip().lower()
-            kind = str(data.get("kind", "")).strip().lower()
-            try:
-                with self._lock:
-                    if action == "delete":
-                        res = self.store.delete_taxonomy_entry(kind, data)
-                    elif action == "upsert":
-                        res = self.store.save_taxonomy_entry(kind, data)
-                    else:
-                        raise ValueError(
-                            f"Unsupported taxonomy action: {action!r}"
-                        )
-            except ValueError as exc:
-                return (
-                    int(HTTPStatus.BAD_REQUEST),
-                    "application/json",
-                    json.dumps({"ok": False, "error": str(exc)}).encode(
-                        "utf-8"
-                    ),
-                )
-            return (
-                int(HTTPStatus.OK),
-                "application/json",
-                json.dumps({"ok": True, **res}).encode("utf-8"),
-            )
+            return self._handle_taxonomy_post(data)
 
         return None
 
 
-class KanbanHTTPServer(ThreadingHTTPServer):
-    """Threaded HTTP server carrying the active CSRF/auth token."""
-
-    csrf_token: str = ""
-
-
 def _reject_nonfinite_json_constant(token: str) -> NoReturn:
     raise ValueError(f"Non-finite JSON constant not allowed: {token}")
+
+
+class KanbanHTTPServer(ThreadingHTTPServer):
+    """Threaded HTTP server carrying board routing and security state."""
+
+    csrf_token: str = ""
+    router: KanbanRouter
+    bind_host: str = "127.0.0.1"
+    bind_port: int = 8787
+    loopback_only: bool = True
+    api_prefix: str = "/api/roadmap"
+
+
+class _KanbanRequestHandler(BaseHTTPRequestHandler):
+    """Hardened HTTP request handler for :class:`KanbanHTTPServer`."""
+
+    timeout = HTTP_SOCKET_TIMEOUT_S
+
+    def _kanban_server(self) -> KanbanHTTPServer:
+        return cast(KanbanHTTPServer, self.server)
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        del format, args
+
+    def _write(self, status: int, content_type: str, body: bytes) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for hdr_name, hdr_val in HTTP_SECURITY_HEADERS:
+            self.send_header(hdr_name, hdr_val)
+        self.end_headers()
+        with contextlib.suppress(
+            BrokenPipeError, ConnectionResetError, ConnectionAbortedError
+        ):
+            self.wfile.write(body)
+
+    def _drain_small_body(self) -> None:
+        if self.command != "POST":
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return
+        if 0 < length <= 4096:
+            with contextlib.suppress(OSError):
+                self.rfile.read(length)
+
+    def _write_json_err(
+        self, status: int, message: str, *, drain_body: bool = False
+    ) -> None:
+        if drain_body:
+            self._drain_small_body()
+        self._write(
+            status,
+            "application/json",
+            json.dumps({"ok": False, "error": message}).encode("utf-8"),
+        )
+
+    def _bound_port(self) -> int:
+        srv = self._kanban_server()
+        addr = srv.server_address
+        return int(addr[1]) if isinstance(addr, tuple) else srv.bind_port
+
+    def _check_host(self) -> str | None:
+        srv = self._kanban_server()
+        host_hdr = self.headers.get("Host")
+        if not is_valid_host_header(
+            host_hdr, bind_host=srv.bind_host, port=self._bound_port()
+        ):
+            self._write_json_err(
+                int(HTTPStatus.FORBIDDEN),
+                "Invalid Host header",
+                drain_body=True,
+            )
+            return None
+        return host_hdr or ""
+
+    def _validate_post_security(self) -> bool:
+        srv = self._kanban_server()
+        host_hdr = self._check_host()
+        if host_hdr is None:
+            return False
+        if not is_same_origin_request(
+            self.headers,
+            host_header=host_hdr,
+            bind_host=srv.bind_host,
+            port=self._bound_port(),
+        ):
+            self._write_json_err(
+                int(HTTPStatus.FORBIDDEN),
+                "Cross-origin POST request rejected",
+                drain_body=True,
+            )
+            return False
+        if not is_json_content_type(self.headers.get("Content-Type")):
+            self._write_json_err(
+                int(HTTPStatus.UNSUPPORTED_MEDIA_TYPE),
+                "Content-Type must be application/json",
+                drain_body=True,
+            )
+            return False
+        provided = extract_request_token(self.headers, DEFAULT_CSRF_HEADER)
+        if not verify_request_token(provided, srv.csrf_token):
+            self._write_json_err(
+                int(HTTPStatus.FORBIDDEN),
+                "Missing or invalid CSRF/auth token",
+                drain_body=True,
+            )
+            return False
+        return True
+
+    def _read_json_body(self) -> dict[str, Any] | None:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._write_json_err(
+                int(HTTPStatus.BAD_REQUEST), "Invalid Content-Length"
+            )
+            return None
+        if length < 0:
+            self._write_json_err(
+                int(HTTPStatus.BAD_REQUEST), "Invalid Content-Length"
+            )
+            return None
+        if length > MAX_POST_BODY_BYTES:
+            self._write_json_err(
+                int(HTTPStatus.REQUEST_ENTITY_TOO_LARGE),
+                f"Request body exceeds {MAX_POST_BODY_BYTES} byte limit",
+            )
+            return None
+        try:
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+        except (TimeoutError, OSError):
+            self._write_json_err(
+                int(HTTPStatus.REQUEST_TIMEOUT),
+                "Timed out reading request body",
+            )
+            return None
+        try:
+            data = json.loads(
+                raw.decode("utf-8"),
+                parse_constant=_reject_nonfinite_json_constant,
+            )
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            self._write_json_err(int(HTTPStatus.BAD_REQUEST), str(exc))
+            return None
+        if not isinstance(data, dict):
+            self._write_json_err(
+                int(HTTPStatus.BAD_REQUEST), "JSON payload must be an object"
+            )
+            return None
+        return data
+
+    def do_GET(self) -> None:
+        """Serve board pages, static assets, and read-only API endpoints."""
+        if self._check_host() is None:
+            return
+        srv = self._kanban_server()
+        path = urlparse(self.path).path
+        if not srv.loopback_only and (
+            path == srv.api_prefix or path.startswith(f"{srv.api_prefix}/")
+        ):
+            provided = extract_request_token(self.headers, DEFAULT_CSRF_HEADER)
+            if not verify_request_token(provided, srv.csrf_token):
+                self._write_json_err(
+                    int(HTTPStatus.UNAUTHORIZED),
+                    "Missing or invalid authentication token",
+                )
+                return
+
+        result = srv.router.handle_get(self.path)
+        if result is not None:
+            self._write(*result)
+            return
+        self._write(int(HTTPStatus.NOT_FOUND), "text/plain", b"Not Found")
+
+    def do_POST(self) -> None:
+        """Serve authenticated same-origin JSON mutation endpoints."""
+        if not self._validate_post_security():
+            return
+        data = self._read_json_body()
+        if data is None:
+            return
+        result = self._kanban_server().router.handle_post(self.path, data)
+        if result is not None:
+            self._write(*result)
+            return
+        self._write(
+            int(HTTPStatus.NOT_FOUND),
+            "application/json",
+            b'{"ok":false}',
+        )
 
 
 def serve_board(
@@ -633,7 +774,6 @@ def serve_board(
         )
 
     effective_token = cleaned_token or secrets.token_urlsafe(32)
-    # Never embed the shared secret into unauthenticated HTML on LAN binds.
     embedded_token = effective_token if loopback_only else ""
     router = KanbanRouter(
         store,
@@ -641,174 +781,14 @@ def serve_board(
         csrf_token=embedded_token,
         csrf_header=DEFAULT_CSRF_HEADER,
     )
-    api_prefix = store.config.api_prefix.rstrip("/")
 
-    class _Handler(BaseHTTPRequestHandler):
-        timeout = HTTP_SOCKET_TIMEOUT_S
-
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            del format, args
-
-        def _write(self, status: int, content_type: str, body: bytes) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            for hdr_name, hdr_val in HTTP_SECURITY_HEADERS:
-                self.send_header(hdr_name, hdr_val)
-            self.end_headers()
-            with contextlib.suppress(
-                BrokenPipeError, ConnectionResetError, ConnectionAbortedError
-            ):
-                self.wfile.write(body)
-
-        def _drain_small_body(self) -> None:
-            if self.command != "POST":
-                return
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                return
-            if 0 < length <= 4096:
-                with contextlib.suppress(OSError):
-                    self.rfile.read(length)
-
-        def _write_json_err(
-            self, status: int, message: str, *, drain_body: bool = False
-        ) -> None:
-            if drain_body:
-                self._drain_small_body()
-            self._write(
-                status,
-                "application/json",
-                json.dumps({"ok": False, "error": message}).encode("utf-8"),
-            )
-
-        def _bound_port(self) -> int:
-            addr = self.server.server_address
-            return int(addr[1]) if isinstance(addr, tuple) else port
-
-        def _check_host(self) -> str | None:
-            host_hdr = self.headers.get("Host")
-            if not is_valid_host_header(
-                host_hdr, bind_host=host, port=self._bound_port()
-            ):
-                self._write_json_err(
-                    int(HTTPStatus.FORBIDDEN),
-                    "Invalid Host header",
-                    drain_body=True,
-                )
-                return None
-            return host_hdr or ""
-
-        def do_GET(self) -> None:
-            if self._check_host() is None:
-                return
-            path = urlparse(self.path).path
-            if not loopback_only and (
-                path == api_prefix or path.startswith(f"{api_prefix}/")
-            ):
-                provided = extract_request_token(
-                    self.headers, DEFAULT_CSRF_HEADER
-                )
-                if not verify_request_token(provided, effective_token):
-                    self._write_json_err(
-                        int(HTTPStatus.UNAUTHORIZED),
-                        "Missing or invalid authentication token",
-                    )
-                    return
-
-            result = router.handle_get(self.path)
-            if result is not None:
-                self._write(*result)
-                return
-            self._write(int(HTTPStatus.NOT_FOUND), "text/plain", b"Not Found")
-
-        def do_POST(self) -> None:
-            host_hdr = self._check_host()
-            if host_hdr is None:
-                return
-            if not is_same_origin_request(
-                self.headers,
-                host_header=host_hdr,
-                bind_host=host,
-                port=self._bound_port(),
-            ):
-                self._write_json_err(
-                    int(HTTPStatus.FORBIDDEN),
-                    "Cross-origin POST request rejected",
-                    drain_body=True,
-                )
-                return
-            if not is_json_content_type(self.headers.get("Content-Type")):
-                self._write_json_err(
-                    int(HTTPStatus.UNSUPPORTED_MEDIA_TYPE),
-                    "Content-Type must be application/json",
-                    drain_body=True,
-                )
-                return
-            provided = extract_request_token(self.headers, DEFAULT_CSRF_HEADER)
-            if not verify_request_token(provided, effective_token):
-                self._write_json_err(
-                    int(HTTPStatus.FORBIDDEN),
-                    "Missing or invalid CSRF/auth token",
-                    drain_body=True,
-                )
-                return
-
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                self._write_json_err(
-                    int(HTTPStatus.BAD_REQUEST), "Invalid Content-Length"
-                )
-                return
-            if length < 0:
-                self._write_json_err(
-                    int(HTTPStatus.BAD_REQUEST), "Invalid Content-Length"
-                )
-                return
-            if length > MAX_POST_BODY_BYTES:
-                self._write_json_err(
-                    int(HTTPStatus.REQUEST_ENTITY_TOO_LARGE),
-                    f"Request body exceeds {MAX_POST_BODY_BYTES} byte limit",
-                )
-                return
-            try:
-                raw = self.rfile.read(length) if length > 0 else b"{}"
-            except (TimeoutError, OSError):
-                self._write_json_err(
-                    int(HTTPStatus.REQUEST_TIMEOUT),
-                    "Timed out reading request body",
-                )
-                return
-            try:
-                data = json.loads(
-                    raw.decode("utf-8"),
-                    parse_constant=_reject_nonfinite_json_constant,
-                )
-            except Exception as exc:
-                self._write_json_err(int(HTTPStatus.BAD_REQUEST), str(exc))
-                return
-            if not isinstance(data, dict):
-                self._write_json_err(
-                    int(HTTPStatus.BAD_REQUEST),
-                    "JSON payload must be an object",
-                )
-                return
-
-            result = router.handle_post(self.path, data)
-            if result is not None:
-                self._write(*result)
-                return
-            self._write(
-                int(HTTPStatus.NOT_FOUND),
-                "application/json",
-                b'{"ok":false}',
-            )
-
-    server = KanbanHTTPServer((host, port), _Handler)
+    server = KanbanHTTPServer((host, port), _KanbanRequestHandler)
     server.csrf_token = effective_token
+    server.router = router
+    server.bind_host = host
+    server.bind_port = port
+    server.loopback_only = loopback_only
+    server.api_prefix = store.config.api_prefix.rstrip("/")
     if open_browser:
         webbrowser.open(f"http://{host}:{server.server_address[1]}/")
     return server

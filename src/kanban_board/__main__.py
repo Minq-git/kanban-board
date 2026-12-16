@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import sys
 from pathlib import Path
 
+from kanban_board.common import relative_display_path
 from kanban_board.http import is_loopback_host, serve_board
 from kanban_board.hygiene import run_hygiene_cli
 from kanban_board.store import BoardConfig, detect_git_root, RoadmapStore
+
+logger = logging.getLogger(__name__)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -87,12 +91,7 @@ def main(argv: list[str] | None = None) -> int:
     board_path = Path(args.file)
     git_root = detect_git_root(board_path)
     project_name = args.project.strip() or git_root.name or "Project Roadmap"
-    try:
-        data_label = str(board_path.resolve().relative_to(git_root)).replace(
-            "\\", "/"
-        )
-    except ValueError:
-        data_label = str(board_path)
+    data_label = relative_display_path(board_path, git_root)
 
     cfg = BoardConfig(
         project=project_name,
@@ -114,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        pass
+        logger.debug("Kanban board server interrupted by user")
     finally:
         server.server_close()
     return 0

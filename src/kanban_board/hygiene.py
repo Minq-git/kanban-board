@@ -21,20 +21,22 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import re
-import shutil
-import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from kanban_board.store import (
-    detect_git_root,
-    VALID_PRIORITIES,
-    VALID_STATUSES,
-    VALID_TYPES,
+from kanban_board.common import (
+    normalize_rel_path,
+    relative_display_path,
+    run_git,
 )
+from kanban_board.git_ops import detect_git_root, is_git_repo, is_shallow_repo
+from kanban_board.store import VALID_PRIORITIES, VALID_STATUSES, VALID_TYPES
+
+logger = logging.getLogger(__name__)
 
 _ACTIVE_OR_DONE_STATUSES: frozenset[str] = frozenset(
     {"in_progress", "testing", "done"}
@@ -66,46 +68,9 @@ def _build_card_id_regex(
     return re.compile(rf"\b(?:{joined})-\d{{3,}}\b")
 
 
-def _run_git(
-    repo_root: Path, *args: str
-) -> subprocess.CompletedProcess[str] | None:
-    """Run git with fixed args inside ``repo_root`` (or None if absent)."""
-    git_exe = shutil.which("git")
-    if not git_exe:
-        return None
-    try:
-        return subprocess.run(  # noqa: S603
-            [git_exe, *args],
-            cwd=str(repo_root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return None
-
-
-def _is_git_repo(repo_root: Path) -> bool:
-    proc = _run_git(repo_root, "rev-parse", "--is-inside-work-tree")
-    return (
-        proc is not None
-        and proc.returncode == 0
-        and proc.stdout.strip() == "true"
-    )
-
-
-def _is_shallow_repo(repo_root: Path) -> bool:
-    proc = _run_git(repo_root, "rev-parse", "--is-shallow-repository")
-    return (
-        proc is not None
-        and proc.returncode == 0
-        and proc.stdout.strip() == "true"
-    )
-
-
 def is_implementation_path(rel_path: str) -> bool:
     """Return True if ``rel_path`` looks like a production/CI code file."""
-    norm = rel_path.replace("\\", "/").lstrip("./")
+    norm = normalize_rel_path(rel_path)
     if norm.startswith(("src/", "scripts/", ".github/")):
         return True
     if norm in ("pyproject.toml", "package.json", "Cargo.toml", "go.mod"):
@@ -200,7 +165,10 @@ def _board_allowed_types(roadmap_path: Path) -> set[str]:
     """Read custom type slugs declared on a board (falling back to defaults)."""
     try:
         raw = json.loads(roadmap_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.debug(
+            "Falling back to default types for %s: %s", roadmap_path, exc
+        )
         return set(VALID_TYPES)
     if not isinstance(raw, dict) or not isinstance(raw.get("types"), list):
         return set(VALID_TYPES)
@@ -215,6 +183,67 @@ def _board_allowed_types(roadmap_path: Path) -> set[str]:
         if tid:
             custom.add(tid)
     return custom or set(VALID_TYPES)
+
+
+def _validate_card_entry(
+    card_id: str,
+    item: dict[str, Any],
+    *,
+    allowed_types: set[str],
+    require_assignee_on_done: bool,
+    can_verify_shas: bool,
+    repo_root: Path,
+) -> list[str]:
+    """Validate schema, completion hygiene, and commit SHAs for one card."""
+    errors: list[str] = []
+    status = str(item.get("status", ""))
+    item_type = str(item.get("type", ""))
+    priority = str(item.get("priority", ""))
+    assignee = str(item.get("assignee", "")).strip().lstrip("@")
+    desc = str(item.get("description", ""))
+    commits = item.get("commits", [])
+
+    if status not in VALID_STATUSES:
+        errors.append(f"{card_id}: invalid status {status!r}")
+    if item_type not in allowed_types:
+        errors.append(f"{card_id}: invalid type {item_type!r}")
+    if priority not in VALID_PRIORITIES:
+        errors.append(f"{card_id}: invalid priority {priority!r}")
+    if not isinstance(commits, list):
+        errors.append(f"{card_id}: 'commits' must be a list")
+        commits = []
+
+    if status == "done":
+        if not commits:
+            errors.append(
+                f"{card_id}: marked 'done' without any linked commit in "
+                "'commits'"
+            )
+        if _UNCHECKED_ITEM_RE.search(desc):
+            errors.append(
+                f"{card_id}: marked 'done' but still has unchecked "
+                "'- [ ]' checklist items in description"
+            )
+        if require_assignee_on_done and not assignee:
+            errors.append(
+                f"{card_id}: marked 'done' without an 'assignee' "
+                "contributor handle for audit trail"
+            )
+
+    for entry in commits:
+        if not isinstance(entry, dict) or not entry.get("sha"):
+            errors.append(f"{card_id}: malformed commit link {entry!r}")
+            continue
+        sha = str(entry["sha"]).strip()
+        if not can_verify_shas:
+            continue
+        proc = run_git(repo_root, "cat-file", "-e", f"{sha}^{{commit}}")
+        if proc is None or proc.returncode != 0:
+            errors.append(
+                f"{card_id}: linked commit SHA {sha!r} does not exist "
+                "in git history"
+            )
+    return errors
 
 
 def check_board_integrity(
@@ -238,60 +267,20 @@ def check_board_integrity(
     allowed_types = _board_allowed_types(roadmap_path)
     can_verify_shas = (
         verify_git_shas
-        and _is_git_repo(repo_root)
-        and not _is_shallow_repo(repo_root)
+        and is_git_repo(repo_root)
+        and not is_shallow_repo(repo_root)
     )
-
     for card_id, item in items.items():
-        status = str(item.get("status", ""))
-        item_type = str(item.get("type", ""))
-        priority = str(item.get("priority", ""))
-        assignee = str(item.get("assignee", "")).strip().lstrip("@")
-        desc = str(item.get("description", ""))
-        commits = item.get("commits", [])
-
-        if status not in VALID_STATUSES:
-            errors.append(f"{card_id}: invalid status {status!r}")
-        if item_type not in allowed_types:
-            errors.append(f"{card_id}: invalid type {item_type!r}")
-        if priority not in VALID_PRIORITIES:
-            errors.append(f"{card_id}: invalid priority {priority!r}")
-        if not isinstance(commits, list):
-            errors.append(f"{card_id}: 'commits' must be a list")
-            commits = []
-
-        if status == "done":
-            if not commits:
-                errors.append(
-                    f"{card_id}: marked 'done' without any linked commit in "
-                    "'commits'"
-                )
-            if _UNCHECKED_ITEM_RE.search(desc):
-                errors.append(
-                    f"{card_id}: marked 'done' but still has unchecked "
-                    "'- [ ]' checklist items in description"
-                )
-            if require_assignee_on_done and not assignee:
-                errors.append(
-                    f"{card_id}: marked 'done' without an 'assignee' "
-                    "contributor handle for audit trail"
-                )
-
-        for entry in commits:
-            if not isinstance(entry, dict) or not entry.get("sha"):
-                errors.append(f"{card_id}: malformed commit link {entry!r}")
-                continue
-            sha = str(entry["sha"]).strip()
-            if can_verify_shas:
-                proc = _run_git(
-                    repo_root, "cat-file", "-e", f"{sha}^{{commit}}"
-                )
-                if proc is None or proc.returncode != 0:
-                    errors.append(
-                        f"{card_id}: linked commit SHA {sha!r} does not exist "
-                        "in git history"
-                    )
-
+        errors.extend(
+            _validate_card_entry(
+                card_id,
+                item,
+                allowed_types=allowed_types,
+                require_assignee_on_done=require_assignee_on_done,
+                can_verify_shas=can_verify_shas,
+                repo_root=repo_root,
+            )
+        )
     return items, errors
 
 
@@ -382,26 +371,27 @@ def check_ci_range(
             if cid in items and cid not in impl_referenced_ids:
                 impl_referenced_ids.append(cid)
 
-    norm_changed = [f.replace("\\", "/").lstrip("./") for f in changed_files]
-    roadmap_norm = roadmap_rel.replace("\\", "/").lstrip("./")
+    norm_changed = [normalize_rel_path(f) for f in changed_files]
+    roadmap_norm = normalize_rel_path(roadmap_rel)
     touches_impl = any(impl_matcher(f) for f in norm_changed)
     touches_roadmap = roadmap_norm in norm_changed
 
-    if touches_impl:
-        for cid in impl_referenced_ids:
-            status = str(items[cid].get("status", ""))
-            if status not in _ACTIVE_OR_DONE_STATUSES:
-                errors.append(
-                    f"Card {cid} is still {status!r} in {roadmap_norm} — "
-                    "update its status to 'in_progress', 'testing', or 'done'."
-                )
-        if not touches_roadmap:
-            errors.append(
-                f"Implementation files changed without updating {roadmap_norm}"
-                " — update the referenced card's status, assignee, checklist, "
-                "or linked commit SHA (or tag trivial fixes with [no-roadmap])."
-            )
+    if not touches_impl:
+        return errors
 
+    for cid in impl_referenced_ids:
+        status = str(items[cid].get("status", ""))
+        if status not in _ACTIVE_OR_DONE_STATUSES:
+            errors.append(
+                f"Card {cid} is still {status!r} in {roadmap_norm} — "
+                "update its status to 'in_progress', 'testing', or 'done'."
+            )
+    if not touches_roadmap:
+        errors.append(
+            f"Implementation files changed without updating {roadmap_norm}"
+            " — update the referenced card's status, assignee, checklist, "
+            "or linked commit SHA (or tag trivial fixes with [no-roadmap])."
+        )
     return errors
 
 
@@ -419,15 +409,15 @@ def _collect_git_range(
     if not base or base == _ZERO_SHA:
         base = f"{head}~1"
 
-    verify_base = _run_git(repo_root, "rev-parse", "--verify", base)
+    verify_base = run_git(repo_root, "rev-parse", "--verify", base)
     if verify_base is None or verify_base.returncode != 0:
         return None
 
     spec = f"{base}..{head}"
-    log_proc = _run_git(
+    log_proc = run_git(
         repo_root, "log", "--name-only", "--format=%x1e%B%x1f", spec
     )
-    diff_proc = _run_git(repo_root, "diff", "--name-only", spec)
+    diff_proc = run_git(repo_root, "diff", "--name-only", spec)
     if (
         log_proc is None
         or diff_proc is None
@@ -456,14 +446,10 @@ def _collect_git_range(
     return messages, files, impl_messages
 
 
-def run_hygiene_cli(
-    argv: list[str] | None = None,
-    *,
-    default_roadmap_rel: str = "docs/roadmap.json",
-    default_prefixes: tuple[str, ...] | None = None,
-    impl_matcher: Callable[[str], bool] = is_implementation_path,
-) -> int:
-    """CLI entrypoint for ``kanban-board check`` and pre-commit/CI hooks."""
+def _build_hygiene_parser(
+    default_roadmap_rel: str,
+    default_prefixes: tuple[str, ...] | None,
+) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kanban-board check",
         description=(
@@ -501,15 +487,30 @@ def run_hygiene_cli(
         action="store_true",
         help="Do not require 'done' cards to specify a contributor assignee.",
     )
+    return parser
+
+
+def _collect_staged_files(repo_root: Path) -> list[str]:
+    proc = run_git(repo_root, "diff", "--cached", "--name-only")
+    if proc is None or proc.returncode != 0:
+        return []
+    return [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+
+
+def run_hygiene_cli(
+    argv: list[str] | None = None,
+    *,
+    default_roadmap_rel: str = "docs/roadmap.json",
+    default_prefixes: tuple[str, ...] | None = None,
+    impl_matcher: Callable[[str], bool] = is_implementation_path,
+) -> int:
+    """CLI entrypoint for ``kanban-board check`` and pre-commit/CI hooks."""
+    parser = _build_hygiene_parser(default_roadmap_rel, default_prefixes)
     args = parser.parse_args(argv)
 
     roadmap_path = Path(args.file)
     repo_root = detect_git_root(roadmap_path)
-    try:
-        roadmap_rel = roadmap_path.resolve().relative_to(repo_root).as_posix()
-    except ValueError:
-        roadmap_rel = str(args.file).replace("\\", "/")
-
+    roadmap_rel = relative_display_path(roadmap_path, repo_root)
     prefixes: tuple[str, ...] | None = (
         tuple(p.strip().upper() for p in args.prefixes.split(",") if p.strip())
         or None
@@ -527,16 +528,7 @@ def run_hygiene_cli(
             errors.append(f"Commit message file not found: {args.commit_msg}")
         else:
             msg = args.commit_msg.read_text(encoding="utf-8", errors="ignore")
-            staged_proc = _run_git(repo_root, "diff", "--cached", "--name-only")
-            staged = (
-                [
-                    ln.strip()
-                    for ln in staged_proc.stdout.splitlines()
-                    if ln.strip()
-                ]
-                if staged_proc is not None and staged_proc.returncode == 0
-                else []
-            )
+            staged = _collect_staged_files(repo_root)
             errors.extend(
                 check_commit_message(
                     msg,
