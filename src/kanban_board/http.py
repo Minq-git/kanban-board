@@ -22,10 +22,15 @@ import time
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import Any, cast, NoReturn, Protocol
 from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
+from kanban_board.assets import (
+    board_template_mtime_ns,
+    DEFAULT_FAVICON_LINK,
+    read_board_template,
+    resolve_static_asset,
+)
 from kanban_board.store import (
     BoardConfig,
     DEFAULT_COLOR_PALETTE,
@@ -48,8 +53,8 @@ _AVATAR_HOSTS: frozenset[str] = frozenset({"avatars.githubusercontent.com"})
 
 DEFAULT_CSP = (
     "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline'; "
-    "style-src 'self' 'unsafe-inline'; "
+    "script-src 'self'; "
+    "style-src 'self'; "
     "connect-src 'self'; "
     "img-src 'self' data: blob:; "
     "object-src 'none'; "
@@ -67,17 +72,6 @@ _LOOPBACK_HOSTS: frozenset[str] = frozenset(
 )
 _WILDCARD_HOSTS: frozenset[str] = frozenset(
     {"0.0.0.0", "::", ""}  # noqa: S104
-)
-
-_UI_TEMPLATE_PATH = Path(__file__).with_name("ui.html")
-
-_DEFAULT_FAVICON = (
-    '<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,'
-    "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' "
-    "stroke='%2338bdf8' stroke-width='2' stroke-linecap='round' "
-    "stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='16' "
-    "rx='2.5' fill='%230d1017'/%3E%3Cpath d='M9 4v16M15 4v16'/%3E"
-    '%3C/svg%3E" />'
 )
 
 
@@ -217,7 +211,7 @@ def render_board_html(
     csrf_header: str = DEFAULT_CSRF_HEADER,
 ) -> bytes:
     """Render the Kanban UI template with project config and optional shell."""
-    template = _UI_TEMPLATE_PATH.read_text(encoding="utf-8")
+    template = read_board_template()
     js_config = json.dumps(
         {
             "project": config.project,
@@ -242,7 +236,7 @@ def render_board_html(
         template.replace("__PAGE_TITLE__", page_title)
         .replace(
             "<!-- __HEAD_EXTRA__ -->",
-            _DEFAULT_FAVICON if head_extra is None else head_extra,
+            DEFAULT_FAVICON_LINK if head_extra is None else head_extra,
         )
         .replace("__BODY_CLASS__", "kb-standalone" if standalone else "")
         .replace("<!-- __SHELL_START__ -->", shell_start)
@@ -412,11 +406,7 @@ class KanbanRouter:
 
     def _get_html_bytes(self) -> bytes:
         """Render and cache board HTML, refreshing if template changes."""
-        try:
-            mtime_ns = _UI_TEMPLATE_PATH.stat().st_mtime_ns
-        except OSError as exc:
-            logger.debug("Template stat failed: %s", exc)
-            mtime_ns = 0
+        mtime_ns = board_template_mtime_ns()
         if not self._html_bytes or mtime_ns != self._cached_mtime_ns:
             self._html_bytes = render_board_html(
                 self.config,
@@ -440,6 +430,11 @@ class KanbanRouter:
                 "text/html; charset=utf-8",
                 self._get_html_bytes(),
             )
+
+        static_asset = resolve_static_asset(path)
+        if static_asset is not None:
+            content_type, body = static_asset
+            return int(HTTPStatus.OK), content_type, body
 
         if path == self._api_prefix:
             with self._lock:

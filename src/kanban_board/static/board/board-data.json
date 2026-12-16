@@ -1,0 +1,60 @@
+{
+  "project": "Project Roadmap",
+  "itemPrefix": "TASK",
+  "bugPrefix": "BUG",
+  "dataLabel": "docs/roadmap.json",
+  "apiPrefix": "/api/roadmap",
+  "columns": [
+    { "id": "backlog", "label": "Backlog" },
+    { "id": "planned", "label": "Planned / Next" },
+    { "id": "in_progress", "label": "In Progress" },
+    { "id": "testing", "label": "Testing / QA" },
+    { "id": "done", "label": "Done" }
+  ],
+  "hexPalette": [
+    "#38bdf8",
+    "#a78bfa",
+    "#34d399",
+    "#fbbf24",
+    "#f43f5e",
+    "#3b82f6",
+    "#f97316",
+    "#10b981",
+    "#ec4899",
+    "#84cc16"
+  ],
+  "defaultTypeDefs": [
+    { "id": "feature", "label": "Feature", "color": "#38bdf8" },
+    { "id": "bug", "label": "Bug", "color": "#f87171" },
+    { "id": "hardware", "label": "Hardware", "color": "#fbbf24" },
+    { "id": "chore", "label": "Chore", "color": "#a78bfa" }
+  ],
+  "suggestedPhases": ["Phase 1", "Phase 2", "Phase 3", "Phase 4"],
+  "suggestedCategories": [
+    "Software",
+    "Hardware",
+    "Privacy & Security",
+    "Productionization",
+    "QA"
+  ],
+  "suggestedTags": [
+    "frontend",
+    "backend",
+    "api",
+    "docs",
+    "testing",
+    "infra"
+  ],
+  "taxonomyCopy": {
+    "subtitles": {
+      "category": "Rename, recolor, add, or remove categories across the board and all matching cards.",
+      "phase": "Rename, recolor, add, or remove phases across the board and all matching cards.",
+      "type": "Customize card type labels and badge/accent colors (or add/remove custom card types)."
+    },
+    "placeholders": {
+      "category": "Add new category (e.g. Research)...",
+      "phase": "Add new phase (e.g. Phase 5)...",
+      "type": "Add new card type (e.g. Research)..."
+    }
+  }
+}

@@ -39,7 +39,11 @@ where = ["src"]
 include = ["kanban_board*"]
 
 [tool.setuptools.package-data]
-kanban_board = ["ui.html", "py.typed"]
+kanban_board = [
+    "py.typed",
+    "static/shared/*",
+    "static/board/*",
+]
 
 [tool.ruff]
 line-length = 80

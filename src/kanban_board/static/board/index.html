@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>__PAGE_TITLE__</title>
+  <!-- __HEAD_EXTRA__ -->
+  <link rel="stylesheet" href="/static/shared/shared.css" />
+  <link rel="stylesheet" href="/static/board/board.css" />
+</head>
+<body class="__BODY_CLASS__">
+  <!-- __SHELL_START__ -->
+      <div class="wrap">
+        <header class="card">
+          <div class="top-header">
+            <div>
+              <div class="title-row">
+                <h1 id="board-heading">Roadmap &amp; Bug Tracker</h1>
+                <span class="pill mono" id="stats-pill">Loading...</span>
+                <span class="pill sync-offline" id="sync-pill"><span class="dot"></span>Connecting...</span>
+              </div>
+              <p class="subtitle">
+                Git-tracked Kanban board backed by <code id="data-file-label">docs/roadmap.json</code>
+              </p>
+            </div>
+            <div class="actions">
+              <button class="btn primary" id="btn-new-feature" data-action="new-feature" type="button">+ New Feature</button>
+              <button class="btn bug-btn" id="btn-new-bug" data-action="new-bug" type="button">+ File Bug</button>
+              <button class="btn ghost" id="btn-customize" data-action="open-taxonomy" type="button" title="Manage categories, phases, types &amp; colors">Customize</button>
+              <button class="btn ghost" id="btn-export" data-action="export-board" type="button" title="Download roadmap JSON">Export</button>
+              <button class="btn ghost" id="btn-reload" data-action="reload-board" type="button" title="Reload from disk">Reload</button>
+              <button class="btn ghost" id="btn-print" data-kb-print type="button" title="Print board">Print</button>
+              <button class="btn ghost" id="btn-theme" data-kb-theme-toggle type="button" title="Toggle light/dark theme">Theme</button>
+            </div>
+          </div>
+          <div class="progress-strip">
+            <span class="mono" id="progress-label">0% Complete</span>
+            <div class="progress-track" aria-label="Roadmap progress">
+              <div class="prog-done" id="prog-done"></div>
+              <div class="prog-testing" id="prog-testing"></div>
+              <div class="prog-progress" id="prog-progress"></div>
+              <div class="prog-planned" id="prog-planned"></div>
+            </div>
+            <span class="mono" id="commit-count-label">0 linked commits</span>
+          </div>
+        </header>
+
+        <section class="card toolbar" aria-label="Board filters">
+          <input class="search-box" id="search-input" type="search" placeholder="Search ID, title, @assignee, tags, or commit SHA..." />
+          <div class="seg-group" id="type-filters" role="group" aria-label="Filter by type">
+            <button class="seg-btn active" data-type="all" type="button">All</button>
+            <button class="seg-btn" data-type="feature" type="button">Features</button>
+            <button class="seg-btn bug-tab" data-type="bug" type="button">Bugs</button>
+            <button class="seg-btn" data-type="hardware" type="button">Hardware</button>
+            <button class="seg-btn" data-type="chore" type="button">Chores</button>
+          </div>
+          <select class="filter-sel" id="category-filter" aria-label="Filter by category">
+            <option value="all">All Categories</option>
+          </select>
+          <select class="filter-sel" id="phase-filter" aria-label="Filter by phase">
+            <option value="all">All Phases</option>
+          </select>
+          <select class="filter-sel" id="assignee-filter" aria-label="Filter by assignee">
+            <option value="all">All Assignees</option>
+          </select>
+          <select class="filter-sel" id="prio-filter" aria-label="Filter by priority">
+            <option value="all">All Priorities</option>
+            <option value="P0">P0 · Critical</option>
+            <option value="P1">P1 · High</option>
+            <option value="P2">P2 · Medium</option>
+            <option value="P3">P3 · Low</option>
+          </select>
+        </section>
+
+        <section class="board" id="kanban-board" aria-label="Kanban board"></section>
+      </div>
+  <!-- __SHELL_END__ -->
+
+  <!-- 2-Column Issue / Task Modal -->
+  <div class="modal-backdrop" id="card-modal" role="dialog" aria-modal="true" aria-labelledby="modal-id-badge">
+    <div class="modal">
+      <div class="modal-head">
+        <div class="modal-head-left">
+          <button class="modal-id-btn" id="modal-id-badge" data-action="copy-card-id" type="button" title="Click to copy card ID">NEW</button>
+          <span class="badge type-feature" id="modal-type-badge">feature</span>
+        </div>
+        <button class="btn ghost sm" id="modal-close" data-action="close-card-modal" type="button" aria-label="Close modal">&times;</button>
+      </div>
+
+      <input type="hidden" id="f-id" />
+
+      <div class="modal-body">
+        <div class="modal-main">
+          <input class="title-input" id="f-title" type="text" placeholder="Task or bug title..." required />
+
+          <div>
+            <div class="sec-head">
+              <span class="sec-label">Description</span>
+              <div class="mode-tabs" role="tablist" aria-label="Description mode">
+                <button class="mode-tab active" id="desc-tab-preview" data-action="md-mode" data-field="desc" data-mode="preview" type="button">Preview</button>
+                <button class="mode-tab" id="desc-tab-write" data-action="md-mode" data-field="desc" data-mode="write" type="button">Edit</button>
+              </div>
+            </div>
+            <div class="md-preview" id="f-desc-preview" title="Click to edit Markdown"></div>
+            <textarea class="md-editor hidden" id="f-desc" placeholder="Write description in Markdown...&#10;&#10;## Acceptance Criteria&#10;- [ ] First milestone&#10;- [ ] Tests passing"></textarea>
+            <div class="md-hint hidden" id="f-desc-hint">Supports Markdown: headings, **bold**, *italic*, `code`, links, and `- [ ]` checklists.</div>
+          </div>
+
+          <div id="repro-field" class="hidden">
+            <div class="sec-head">
+              <span class="sec-label sec-label-bug">Steps to Reproduce</span>
+              <div class="mode-tabs" role="tablist" aria-label="Repro steps mode">
+                <button class="mode-tab active" id="repro-tab-preview" data-action="md-mode" data-field="repro" data-mode="preview" type="button">Preview</button>
+                <button class="mode-tab" id="repro-tab-write" data-action="md-mode" data-field="repro" data-mode="write" type="button">Edit</button>
+              </div>
+            </div>
+            <div class="md-preview" id="f-repro-preview" title="Click to edit reproduction steps"></div>
+            <textarea class="md-editor hidden" id="f-repro" placeholder="1. Steps to reproduce&#10;2. **Expected:** ...&#10;3. **Actual:** ..."></textarea>
+          </div>
+
+          <div class="linked-cards-section hidden" id="linked-cards-section">
+            <div class="sec-head">
+              <span class="sec-label">Linked Cards &amp; QA</span>
+              <span class="mono sec-meta" id="linked-cards-count"></span>
+            </div>
+            <div class="linked-cards-list" id="linked-cards-list"></div>
+          </div>
+
+          <div class="commits-section">
+            <div class="sec-head">
+              <span class="sec-label">Linked Commits</span>
+              <span class="mono sec-meta" id="commit-count-badge"></span>
+            </div>
+
+            <div class="linked-commits-list" id="linked-commits-list"></div>
+
+            <div class="commit-search-wrap">
+              <input class="commit-search-input" id="commit-search" type="search"
+                     placeholder="Search commits by SHA or message to link (or paste a SHA)..." autocomplete="off" />
+              <div class="commit-dropdown hidden" id="commit-picker-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="modal-aside" aria-label="Card properties">
+          <div class="prop-group">
+            <label class="prop-label" for="f-status">Status</label>
+            <select class="prop-select" id="f-status">
+              <option value="backlog">Backlog</option>
+              <option value="planned">Planned / Next</option>
+              <option value="in_progress">In Progress</option>
+              <option value="testing">Testing / QA</option>
+              <option value="done">Done</option>
+            </select>
+          </div>
+
+          <div class="prop-group">
+            <label class="prop-label" for="f-priority">Priority</label>
+            <select class="prop-select" id="f-priority">
+              <option value="P0">P0 · Critical</option>
+              <option value="P1">P1 · High</option>
+              <option value="P2">P2 · Medium</option>
+              <option value="P3">P3 · Low</option>
+            </select>
+          </div>
+
+          <div class="prop-group">
+            <label class="prop-label" for="f-type">Type</label>
+            <select class="prop-select" id="f-type">
+              <option value="feature">Feature</option>
+              <option value="bug">Bug</option>
+              <option value="hardware">Hardware</option>
+              <option value="chore">Chore</option>
+            </select>
+          </div>
+
+          <div class="prop-group">
+            <label class="prop-label" for="f-assignee">Assignee (GitHub / Contributor)</label>
+            <input class="prop-input" id="f-assignee" type="text" list="assignee-suggestions" placeholder="@contributor handle..." />
+            <div class="assignee-pills" id="modal-assignee-pills"></div>
+            <datalist id="assignee-suggestions"></datalist>
+          </div>
+
+          <div class="prop-group">
+            <label class="prop-label" for="f-category">Category</label>
+            <div class="cat-input-row">
+              <span class="cat-dot-live" id="cat-dot-live"></span>
+              <input id="f-category" type="text" list="category-suggestions" placeholder="Pick or type a category..." />
+            </div>
+            <div class="cat-pills" id="modal-category-pills"></div>
+            <datalist id="category-suggestions"></datalist>
+          </div>
+
+          <div class="prop-group">
+            <label class="prop-label" for="f-phase">Phase</label>
+            <div class="phase-input-row">
+              <span class="phase-dot-live" id="phase-dot-live"></span>
+              <input id="f-phase" type="text" list="phase-suggestions" placeholder="Pick or type a phase..." />
+            </div>
+            <div class="phase-pills" id="modal-phase-pills"></div>
+            <datalist id="phase-suggestions"></datalist>
+          </div>
+
+          <div class="prop-group">
+            <label class="prop-label" for="f-tag-input">Tags</label>
+            <div class="tag-chips-wrap" id="modal-tag-chips"></div>
+            <div class="tag-add-row">
+              <input class="prop-input" id="f-tag-input" type="text" list="tag-suggestions" placeholder="Add tag..." />
+              <button class="btn sm" id="btn-add-tag" data-action="add-tag" type="button">+</button>
+            </div>
+            <datalist id="tag-suggestions"></datalist>
+          </div>
+
+          <div class="aside-meta mono" id="modal-timestamps"></div>
+        </aside>
+      </div>
+
+      <div class="modal-foot">
+        <button class="btn danger-ghost" id="btn-delete-card" data-action="delete-card" type="button">Delete</button>
+        <div class="actions">
+          <button class="btn ghost" id="btn-cancel-card" data-action="close-card-modal" type="button">Cancel</button>
+          <button class="btn primary" id="btn-save-card" data-action="save-card" type="button">Save Changes</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Customize Categories, Phases & Types Modal -->
+  <div class="modal-backdrop" id="taxonomy-modal" role="dialog" aria-modal="true" aria-labelledby="tax-modal-title">
+    <div class="modal tax-modal">
+      <div class="modal-head">
+        <div class="modal-head-left">
+          <span class="modal-id-btn modal-id-static" id="tax-modal-title">Customize Fields &amp; Colors</span>
+          <div class="mode-tabs" id="tax-tabs" role="tablist">
+            <button class="mode-tab active" data-action="switch-tax-tab" data-tax-kind="category" type="button">Categories</button>
+            <button class="mode-tab" data-action="switch-tax-tab" data-tax-kind="phase" type="button">Phases</button>
+            <button class="mode-tab" data-action="switch-tax-tab" data-tax-kind="type" type="button">Types</button>
+          </div>
+        </div>
+        <button class="btn ghost sm" id="tax-close" data-action="close-taxonomy" type="button" aria-label="Close customize dialog">&times;</button>
+      </div>
+      <div class="tax-body">
+        <p class="tax-sub" id="tax-subtitle">Rename, recolor, add, or remove categories across the board and existing cards.</p>
+        <div class="tax-list" id="tax-list"></div>
+        <div class="tax-add-card">
+          <div class="tax-add-row">
+            <input class="tax-color-in" id="tax-new-color" type="color" value="#38bdf8" title="Pick color" />
+            <input class="tax-name-in" id="tax-new-name" type="text" placeholder="Add new category..." maxlength="64" />
+            <button class="btn primary sm" id="btn-tax-add" data-action="submit-taxonomy" type="button">+ Add</button>
+          </div>
+          <div class="tax-swatches" id="tax-new-swatches"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script id="kanban-config" type="application/json">__KANBAN_CONFIG_JSON__</script>
+  <script type="module" src="/static/board/board.js"></script>
+</body>
+</html>
