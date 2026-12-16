@@ -60,6 +60,9 @@ jobs:
       - name: Run basedpyright
         run: basedpyright
 
+      - name: Run TypeScript checkJs (noEmit)
+        run: npx --yes -p typescript tsc --noEmit
+
   test:
     name: Test (${{ matrix.os }}, Py ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
@@ -112,6 +115,15 @@ jobs:
 
       - name: Run static security & compliance gate
         run: python scripts/check_compliance.py
+
+      - name: Run readability gate
+        run: python scripts/check_readability.py
+
+      - name: Run maintainability gate
+        run: python scripts/check_maintainability.py
+
+      - name: Run frontend anti-bloat & asset-registry gate
+        run: python scripts/check_frontend.py
 
       - name: Run Gitleaks secret scan
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
@@ -191,14 +203,18 @@ jobs:
           import tempfile
           from pathlib import Path
           from kanban_board import BoardConfig, RoadmapStore, render_board_html, run_hygiene_cli
+          from kanban_board.assets import STATIC_ASSET_ROUTES, resolve_static_asset
 
           pkg_root = importlib.resources.files("kanban_board")
-          assert (pkg_root / "ui.html").is_file()
           assert (pkg_root / "py.typed").is_file()
+          assert (pkg_root / "static" / "board" / "index.html").is_file()
+          for route in STATIC_ASSET_ROUTES:
+              assert resolve_static_asset(route) is not None, route
 
           cfg = BoardConfig(project="Smoke App", item_prefix="SMK")
           html = render_board_html(cfg).decode("utf-8")
           assert "Smoke App" in html
+          assert "/static/board/board.js" in html
 
           with tempfile.TemporaryDirectory() as tmp:
               board_file = Path(tmp) / "roadmap.json"

@@ -84,6 +84,10 @@ ruff check .
 ruff format --check .
 basedpyright
 python scripts/check_compliance.py
+python scripts/check_readability.py
+python scripts/check_maintainability.py
+python scripts/check_frontend.py
+npx --yes -p typescript tsc --noEmit
 pytest --cov=kanban_board --cov-report=term-missing
 ```
 

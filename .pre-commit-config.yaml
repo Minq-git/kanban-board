@@ -47,3 +47,21 @@ repos:
         entry: python scripts/check_compliance.py
         language: python
         pass_filenames: false
+
+      - id: readability-gate
+        name: python readability & control-flow gate
+        entry: python scripts/check_readability.py
+        language: python
+        pass_filenames: false
+
+      - id: maintainability-gate
+        name: python maintainability & single-source gate
+        entry: python scripts/check_maintainability.py
+        language: python
+        pass_filenames: false
+
+      - id: frontend-gate
+        name: frontend anti-bloat & asset-registry gate
+        entry: python scripts/check_frontend.py
+        language: python
+        pass_filenames: false
