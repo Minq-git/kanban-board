@@ -28,6 +28,7 @@ from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 from kanban_board.assets import (
     board_template_mtime_ns,
     DEFAULT_FAVICON_LINK,
+    is_static_asset_path,
     read_board_template,
     resolve_static_asset,
 )
@@ -231,6 +232,7 @@ def render_board_html(
 
     standalone = not (shell_start or shell_end)
     page_title = html.escape(f"{config.project} — Roadmap & Bug Tracker")
+    asset_prefix = html.escape(f"{config.api_prefix.rstrip('/')}/assets")
 
     rendered = (
         template.replace("__PAGE_TITLE__", page_title)
@@ -238,6 +240,7 @@ def render_board_html(
             "<!-- __HEAD_EXTRA__ -->",
             DEFAULT_FAVICON_LINK if head_extra is None else head_extra,
         )
+        .replace("__ASSET_PREFIX__", asset_prefix)
         .replace("__BODY_CLASS__", "kb-standalone" if standalone else "")
         .replace("<!-- __SHELL_START__ -->", shell_start)
         .replace("<!-- __SHELL_END__ -->", shell_end)
@@ -362,6 +365,7 @@ class KanbanRouter:
         self.config = store.config
         self._lock = threading.Lock()
         self._api_prefix = self.config.api_prefix.rstrip("/")
+        self._asset_prefix = f"{self._api_prefix}/assets"
         self._page_paths = page_paths or (self.config.page_path,)
         self._head_extra = head_extra
         self._shell_start = shell_start
@@ -431,7 +435,9 @@ class KanbanRouter:
                 self._get_html_bytes(),
             )
 
-        static_asset = resolve_static_asset(path)
+        static_asset = resolve_static_asset(
+            path, asset_prefix=self._asset_prefix
+        )
         if static_asset is not None:
             content_type, body = static_asset
             return int(HTTPStatus.OK), content_type, body
@@ -694,8 +700,13 @@ class _KanbanRequestHandler(BaseHTTPRequestHandler):
             return
         srv = self._kanban_server()
         path = urlparse(self.path).path
-        if not srv.loopback_only and (
-            path == srv.api_prefix or path.startswith(f"{srv.api_prefix}/")
+        asset_prefix = f"{srv.api_prefix}/assets"
+        if (
+            not srv.loopback_only
+            and not is_static_asset_path(path, asset_prefix=asset_prefix)
+            and (
+                path == srv.api_prefix or path.startswith(f"{srv.api_prefix}/")
+            )
         ):
             provided = extract_request_token(self.headers, DEFAULT_CSRF_HEADER)
             if not verify_request_token(provided, srv.csrf_token):

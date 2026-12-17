@@ -136,7 +136,9 @@ export const state = {
 export async function loadStaticDefaults() {
   if (!IS_HTTP) return;
   try {
-    const res = await fetch("/static/board/board-data.json", { cache: "no-store" });
+    const res = await fetch(new URL("./board-data.json", import.meta.url), {
+      cache: "no-store",
+    });
     if (!res.ok) return;
     const data = /** @type {Partial<BoardDefaults>} */ (await res.json());
     if (Array.isArray(data.hexPalette) && data.hexPalette.length) {

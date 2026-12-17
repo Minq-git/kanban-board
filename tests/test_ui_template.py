@@ -38,9 +38,9 @@ class TestUITemplate(unittest.TestCase):
 
         # Shared favicon and external CSS/JS assets (zero inline bloat).
         self.assertIn('href="/favicon.svg"', text)
-        self.assertIn('href="/static/shared/shared.css"', text)
-        self.assertIn('href="/static/board/board.css"', text)
-        self.assertIn('src="/static/board/board.js"', text)
+        self.assertIn('href="/api/roadmap/assets/shared/shared.css"', text)
+        self.assertIn('href="/api/roadmap/assets/board/board.css"', text)
+        self.assertIn('src="/api/roadmap/assets/board/board.js"', text)
         self.assertNotIn("<style>", text)
         self.assertNotIn("data:image/svg+xml", text)
         self.assertNotIn("onclick=", text)
@@ -55,7 +55,9 @@ class TestUITemplate(unittest.TestCase):
         self.assertIn('id="tax-tabs"', text)
 
     def test_board_render_module_exposes_avatar_footer_layout(self) -> None:
-        asset = resolve_static_asset("/static/board/board-render.js")
+        asset = resolve_static_asset(
+            "/api/roadmap/assets/board/board-render.js"
+        )
         self.assertIsNotNone(asset)
         assert asset is not None
         js_text = asset[1].decode("utf-8")

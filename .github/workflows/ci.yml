@@ -209,12 +209,12 @@ jobs:
           assert (pkg_root / "py.typed").is_file()
           assert (pkg_root / "static" / "board" / "index.html").is_file()
           for route in STATIC_ASSET_ROUTES:
-              assert resolve_static_asset(route) is not None, route
+              assert resolve_static_asset(f"/api/roadmap/assets/{route}") is not None, route
 
           cfg = BoardConfig(project="Smoke App", item_prefix="SMK")
           html = render_board_html(cfg).decode("utf-8")
           assert "Smoke App" in html
-          assert "/static/board/board.js" in html
+          assert "/api/roadmap/assets/board/board.js" in html
 
           with tempfile.TemporaryDirectory() as tmp:
               board_file = Path(tmp) / "roadmap.json"

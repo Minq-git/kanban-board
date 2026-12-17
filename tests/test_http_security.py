@@ -158,6 +158,11 @@ class TestHttpSecurity(unittest.TestCase):
                 self.assertEqual(st_html, 200)
                 self.assertNotIn(lan_secret, html_bytes.decode("utf-8"))
 
+                st_asset, _ = _raw_http(
+                    lan_port, "GET", "/api/roadmap/assets/board/board.js"
+                )
+                self.assertEqual(st_asset, 200)
+
                 st_unauth, _ = _raw_http(lan_port, "GET", "/api/roadmap")
                 self.assertEqual(st_unauth, 401)
                 st_av_unauth, _ = _raw_http(

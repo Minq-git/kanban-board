@@ -3,7 +3,9 @@
 Separates packaged frontend asset resolution from HTTP routing so that no
 request path can traverse outside ``src/kanban_board/static/`` and every
 browser-served asset is explicitly registered and synchronized with package
-metadata.
+metadata. Assets are served under ``<api_prefix>/assets/...`` (plus
+``/favicon.svg`` for standalone servers) so embedded host apps never suffer
+``/static/`` namespace collisions.
 """
 
 from __future__ import annotations
@@ -15,69 +17,93 @@ logger = logging.getLogger(__name__)
 
 STATIC_ROOT = Path(__file__).with_name("static")
 BOARD_TEMPLATE_PATH = STATIC_ROOT / "board" / "index.html"
+DEFAULT_ASSET_PREFIX = "/api/roadmap/assets"
 DEFAULT_FAVICON_LINK = (
     '<link rel="icon" type="image/svg+xml" href="/favicon.svg" />'
 )
 
-# Explicit URL route -> (relative path under static/, Content-Type).
+# Explicit relative asset key under <api_prefix>/assets ->
+# (relative path under static/, Content-Type).
 STATIC_ASSET_ROUTES: dict[str, tuple[str, str]] = {
-    "/favicon.svg": (
+    "shared/favicon.svg": (
         "shared/favicon.svg",
         "image/svg+xml; charset=utf-8",
     ),
-    "/static/shared/shared.css": (
+    "shared/shared.css": (
         "shared/shared.css",
         "text/css; charset=utf-8",
     ),
-    "/static/shared/shared.js": (
+    "shared/shared.js": (
         "shared/shared.js",
         "text/javascript; charset=utf-8",
     ),
-    "/static/board/board.css": (
+    "board/board.css": (
         "board/board.css",
         "text/css; charset=utf-8",
     ),
-    "/static/board/board-data.json": (
+    "board/board-data.json": (
         "board/board-data.json",
         "application/json; charset=utf-8",
     ),
-    "/static/board/board-state.js": (
+    "board/board-state.js": (
         "board/board-state.js",
         "text/javascript; charset=utf-8",
     ),
-    "/static/board/board-markdown.js": (
+    "board/board-markdown.js": (
         "board/board-markdown.js",
         "text/javascript; charset=utf-8",
     ),
-    "/static/board/board-render.js": (
+    "board/board-render.js": (
         "board/board-render.js",
         "text/javascript; charset=utf-8",
     ),
-    "/static/board/board-modal.js": (
+    "board/board-modal.js": (
         "board/board-modal.js",
         "text/javascript; charset=utf-8",
     ),
-    "/static/board/board-taxonomy.js": (
+    "board/board-taxonomy.js": (
         "board/board-taxonomy.js",
         "text/javascript; charset=utf-8",
     ),
-    "/static/board/board.js": (
+    "board/board.js": (
         "board/board.js",
         "text/javascript; charset=utf-8",
     ),
 }
 
 
-def resolve_static_asset(route_path: str) -> tuple[str, bytes] | None:
+def _match_route_key(
+    route_path: str, *, asset_prefix: str = DEFAULT_ASSET_PREFIX
+) -> str | None:
+    """Map an incoming URL path to an allowlisted key or ``None``."""
+    if route_path == "/favicon.svg":
+        return "shared/favicon.svg"
+    prefix = f"{asset_prefix.rstrip('/')}/"
+    if not route_path.startswith(prefix):
+        return None
+    rel_key = route_path[len(prefix) :]
+    return rel_key if rel_key in STATIC_ASSET_ROUTES else None
+
+
+def is_static_asset_path(
+    route_path: str, *, asset_prefix: str = DEFAULT_ASSET_PREFIX
+) -> bool:
+    """Return True when ``route_path`` matches an allowlisted static asset."""
+    return _match_route_key(route_path, asset_prefix=asset_prefix) is not None
+
+
+def resolve_static_asset(
+    route_path: str, *, asset_prefix: str = DEFAULT_ASSET_PREFIX
+) -> tuple[str, bytes] | None:
     """Resolve an allowlisted static asset route to ``(content_type, bytes)``.
 
     Any path not explicitly present in :data:`STATIC_ASSET_ROUTES` (including
     directory traversal attempts such as ``..``) returns ``None``.
     """
-    entry = STATIC_ASSET_ROUTES.get(route_path)
-    if entry is None:
+    key = _match_route_key(route_path, asset_prefix=asset_prefix)
+    if key is None:
         return None
-    rel_path, content_type = entry
+    rel_path, content_type = STATIC_ASSET_ROUTES[key]
     root_resolved = STATIC_ROOT.resolve()
     target = (STATIC_ROOT / rel_path).resolve()
     try:
